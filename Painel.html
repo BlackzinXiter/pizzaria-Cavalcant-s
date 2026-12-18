@@ -13,7 +13,7 @@ input,select,textarea{width:100%;background:#17110e;color:#fff7ed;border:1px sol
 </style></head><body>
 <div class="panelApp"><aside id="sidebar" class="sidebar"></aside><main id="main" class="main"></main></div>
 <div id="drawer"></div><div id="modal"></div><div id="toast"></div><div id="printArea"></div>
-<script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script><script>
 const DB_KEY='pizzaria_cavalcantes_db_v1';
 const CRUSTS=[{name:'Sem borda',prices:{P:0,M:0,G:0,F:0}},{name:'Borda de Catupiry',prices:{P:8,M:10,G:12,F:14}},{name:'Borda de Cheddar',prices:{P:8,M:10,G:12,F:14}},{name:'Borda de Chocolate',prices:{P:9,M:11,G:13,F:15}}];
 const EXTRAS=[{name:'Bacon',price:7},{name:'Calabresa extra',price:7},{name:'Mussarela extra',price:8},{name:'Catupiry',price:6},{name:'Azeitona',price:4},{name:'Cebola',price:3},{name:'Milho',price:4},{name:'Ovo',price:4}];
@@ -70,7 +70,10 @@ function seedDB(){
 }
 function loadDB(){try{const raw=localStorage.getItem(DB_KEY);if(!raw){const s=seedDB();localStorage.setItem(DB_KEY,JSON.stringify(s));return s}const parsed=JSON.parse(raw);const seed=seedDB();parsed.settings={...seed.settings,...(parsed.settings||{})};parsed.categories=parsed.categories||seed.categories;parsed.items=parsed.items||seed.items;parsed.zones=parsed.zones||seed.zones;parsed.orders=parsed.orders||[];parsed.cash=parsed.cash||seed.cash;parsed.counter=parsed.counter||1000;return parsed}catch(e){return seedDB()}}
 let db=loadDB();
-function saveDB(){localStorage.setItem(DB_KEY,JSON.stringify(db));try{new BroadcastChannel('cavalcantes').postMessage('update')}catch(e){}}
+let cloudReady=false;let cloudTimer=null;let cloudStatus='Conectando online...';const sessionId=uid();
+function setSyncStatus(t){cloudStatus=t;document.querySelectorAll('.syncStatus').forEach(e=>e.textContent=t)}
+function scheduleCloudSave(immediate=false){if(!cloudReady||!window.dbRef)return;clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>{window.dbRef.set({data:db,updatedAt:Date.now(),source:sessionId}).then(()=>setSyncStatus('Online sincronizado')).catch(err=>{console.error('Erro ao salvar online',err);setSyncStatus('Online com erro: '+(err.code||err.message));toast('Não salvou online: '+(err.code||'erro Firebase'))})},immediate?0:350)}
+function saveDB(){localStorage.setItem(DB_KEY,JSON.stringify(db));try{new BroadcastChannel('cavalcantes').postMessage('update')}catch(e){}scheduleCloudSave()}
 function reloadDB(){db=loadDB()}
 function findZone(bairro){return db.zones.find(z=>norm(z.bairro)===norm(bairro))}
 function feeByKm(km){km=Number(km||0);const s=db.settings;let fee=Number(s.baseFee)+Math.max(0,km-Number(s.includedKm))*Number(s.pricePerKm);return Math.round(fee*2)/2}
@@ -111,9 +114,9 @@ function todayOrders(){return db.orders.filter(o=>todayKey(new Date(o.createdAt)
 function salesToday(){return todayOrders().reduce((a,o)=>a+o.total,0)}
 function renderPanel(){reloadDB();const s=db.settings;const newCount=db.orders.filter(o=>o.status==='novo').length;
  document.getElementById('sidebar').innerHTML=`<div class="logo" style="margin-bottom:6px"><div class="logoIcon">🍕</div><div>${esc(s.storeName)}<div class="muted smalltext" style="font-weight:700">Painel da pizzaria</div></div></div>
- <button class="yellow" style="width:100%;margin:14px 0" onclick="section='novo';renderPanel()">＋ Criar novo pedido</button>
+ <div class="badge syncStatus" style="margin:10px 0">${cloudStatus}</div><button class="yellow" style="width:100%;margin:6px 0 14px" onclick="section='novo';renderPanel()">＋ Criar novo pedido</button>
  <nav>${[['pedidos','🧾 Pedidos',newCount],['novo','☎️ Novo pedido',''],['cardapio','🍕 Cardápio',''],['caixa','💰 Caixa',db.cash.open?'Aberto':'Fechado'],['relatorios','📊 Relatórios',''],['clientes','👥 Clientes',''],['config','⚙️ Configurações','']].map(([id,label,badge])=>`<button class="navbtn ${section===id?'active':''}" onclick="section='${id}';renderPanel()"><span>${label}</span>${badge!==''?`<span class="badge ${id==='pedidos'&&newCount?'new':''}">${badge}</span>`:''}</button>`).join('')}</nav>
- <div class="card" style="margin-top:16px;padding:14px"><b>Impressora</b><p class="muted smalltext">Papel ${s.printerWidth}mm • Automática: ${s.autoPrint?'ligada':'desligada'}</p><button class="secondary small" onclick="activateAlerts()">Ativar som</button> <button class="secondary small" onclick="testPrint()">Testar impressão</button></div>`;
+ <div class="card" style="margin-top:16px;padding:14px"><b>Impressora</b><p class="muted smalltext">Papel ${s.printerWidth}mm • Automática: ${s.autoPrint?'ligada':'desligada'}</p><button class="secondary small" onclick="activateAlerts()">Ativar som</button> <button class="secondary small" onclick="testPrint()">Testar impressão</button> <button class="secondary small" onclick="scheduleCloudSave(true);toast('Sincronizando...')">Sincronizar agora</button></div>`;
  const main=document.getElementById('main');
  if(s.requirePin&&sessionStorage.getItem('cavalcantes_unlocked')!=='1'){main.innerHTML=`<div class="card" style="max-width:430px;margin:60px auto"><h1>Painel protegido</h1><p class="muted">Digite o PIN do painel.</p><div class="field"><label>PIN</label><input id="pinInput" type="password" inputmode="numeric"></div><button style="width:100%" onclick="unlockPanel()">Entrar</button></div>`;return}
  const titles={pedidos:'Pedidos',novo:'Criar novo pedido',cardapio:'Cardápio',caixa:'Caixa',relatorios:'Relatórios',clientes:'Clientes',config:'Configurações'};
@@ -254,9 +257,49 @@ function configSection(){const s=db.settings;return `<div class="twoCol"><div cl
 function saveConfig(){const s=db.settings;s.storeName=document.getElementById('cfgName').value;s.phone=document.getElementById('cfgPhone').value;s.whatsapp=document.getElementById('cfgWhats').value.replace(/\D/g,'');s.address=document.getElementById('cfgAddress').value;s.hours=document.getElementById('cfgHours').value;s.deliveryTime=document.getElementById('cfgDeliveryTime').value;s.pixKey=document.getElementById('cfgPix').value;s.minOrder=Number(document.getElementById('cfgMin').value||0);s.pauseMessage=document.getElementById('cfgPause').value;s.baseFee=Number(document.getElementById('cfgBaseFee').value||0);s.includedKm=Number(document.getElementById('cfgIncludedKm').value||0);s.pricePerKm=Number(document.getElementById('cfgPerKm').value||0);s.maxKm=Number(document.getElementById('cfgMaxKm').value||0);s.unknownFee=Number(document.getElementById('cfgUnknownFee').value||0);s.printerWidth=Number(document.getElementById('cfgPrinter').value);s.pin=document.getElementById('cfgPin').value||'1234';s.requirePin=document.getElementById('cfgRequirePin').checked;saveDB();renderPanel();toast('Configurações salvas')}
 function addZone(){const bairro=document.getElementById('zoneName').value.trim();const km=Number(document.getElementById('zoneKm').value||0);let fee=Number(document.getElementById('zoneFee').value||0);if(!bairro){toast('Digite o bairro');return}if(!fee&&km)fee=feeByKm(km);db.zones.push({id:uid(),bairro,km,fee});saveDB();renderPanel()}
 function deleteZone(id){db.zones=db.zones.filter(z=>z.id!==id);saveDB();renderPanel()}
-function checkNewOrders(){const old=db;reloadDB();const fresh=db.orders.filter(o=>!knownIds.has(o.id));if(fresh.length){fresh.forEach(o=>knownIds.add(o.id));beep();toast('Novo pedido #'+fresh[0].code+' chegou!');if(section==='pedidos')renderPanel();else renderPanel();if(db.settings.autoPrint&&!fresh[0].printed)setTimeout(()=>printOrder(fresh[0].id,true),400)}}
+function checkNewOrders(){const old=db;reloadDB();const fresh=db.orders.filter(o=>!knownIds.has(o.id));if(fresh.length){fresh.forEach(o=>knownIds.add(o.id));beep();toast('Novo pedido #'+fresh[0].code+' chegou!');if(section==='pedidos')renderPanel();if(db.settings.autoPrint&&!fresh[0].printed)setTimeout(()=>printOrder(fresh[0].id,true),400)}}
 window.addEventListener('storage',checkNewOrders);
 try{new BroadcastChannel('cavalcantes').onmessage=checkNewOrders}catch(e){}
 setInterval(checkNewOrders,2500);
 renderPanel();
+
+// ===== Sincronização online Firebase Firestore =====
+(function initCloud(){
+  function setStatus(t){cloudStatus=t;document.querySelectorAll('.syncStatus').forEach(e=>e.textContent=t)}
+  try{
+    if(typeof firebase==='undefined'){setStatus('Online indisponível: Firebase não carregou');return}
+    const firebaseConfig={apiKey:"AIzaSyDtnHkeROHVz3zKhpxCbP1q_UiQFh1RF0E",authDomain:"black-eagle-imports.firebaseapp.com",projectId:"black-eagle-imports",storageBucket:"black-eagle-imports.firebasestorage.app",messagingSenderId:"576822763640",appId:"1:576822763640:web:b2df13324133eca0b94d8d",measurementId:"G-51S6E7DY4T"};if(!firebase.apps.length)firebase.initializeApp(firebaseConfig);
+    const fs=firebase.firestore();
+    window.dbRef=fs.collection('pizzaria_cavalcantes').doc('estado');
+    setStatus('Conectando online...');
+    window.dbRef.onSnapshot(snap=>{
+      if(!snap.exists){
+        cloudReady=true;
+        setStatus('Online conectado');
+        scheduleCloudSave(true);
+        return;
+      }
+      const remote=snap.data()||{};
+      cloudReady=true;
+      if(remote.source===sessionId){setStatus('Online sincronizado');return}
+      if(remote.data){
+        localStorage.setItem(DB_KEY,JSON.stringify(remote.data));
+        db=loadDB();
+        setStatus('Online sincronizado');
+        if(typeof checkNewOrders==='function'){
+          checkNewOrders();
+        }else if(typeof renderClient==='function' && !document.getElementById('modal').innerHTML && !document.getElementById('drawer').innerHTML){
+          renderClient();
+        }
+      }
+    },err=>{
+      console.error('Erro Firestore',err);
+      setStatus('Online com erro: '+(err.code||err.message));
+      toast('Erro no online: '+(err.code||'permissão do Firebase'));
+    });
+  }catch(e){
+    console.error(e);
+    setStatus('Online com erro');
+  }
+})();
 </script></body></html>
